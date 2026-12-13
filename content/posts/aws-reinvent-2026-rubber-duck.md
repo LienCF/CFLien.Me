@@ -5,7 +5,7 @@ draft: false
 author: "ChihFeng Lien"
 description: "從一隻橡皮鴨、兩台重複派出的車，到一張等不到確認的機票。這趟 AWS re:Invent 讓我重新思考跨區復原、事件重播和服務拆分後，誰能說清楚一筆訂單的結果。"
 url: "/2026/12/aws-reinvent-2026-rubber-duck/"
-tags: ["AWS", "AWS re:Invent", "DevOps", "Backend", "SRE", "分散式系統"]
+tags: ["AWS", "AWS reInvent", "DevOps", "Backend", "SRE", "分散式系統"]
 categories: ["tech"]
 featuredImage: "/images/covers/aws-reinvent-2026-rubber-duck.png"
 ---
@@ -94,21 +94,7 @@ featuredImage: "/images/covers/aws-reinvent-2026-rubber-duck.png"
 
 如果這套訂票系統是我在維護，我想試著把故障安排在最麻煩的那一刻。票已經開好了，回覆卻在半路掉了。
 
-```mermaid
-sequenceDiagram
-    participant P as 旅客
-    participant W as 訂票網站
-    participant A as 開票系統
-    P->>W: 確認購票
-    W->>A: 送出訂單 A
-    A->>A: 開票完成
-    A--xW: 回覆遺失
-    W-->>P: 處理中，保留訂單 A
-    P->>W: 重新整理頁面
-    W->>A: 查詢訂單 A
-    A-->>W: 回傳原票號
-    W-->>P: 顯示已開票與票號
-```
+![開票成功但回覆遺失，旅客重新整理後依原訂單取回票號](/images/aws-reinvent-2026-rubber-duck/ticket.png)
 
 *我希望重新整理頁面時，網站能拿原來的訂單編號去查進度。這樣就算第一個回覆掉了，還是找得回同一張票。*
 
