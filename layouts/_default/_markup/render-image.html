@@ -1,0 +1,58 @@
+{{- /*
+  Render a Markdown image.
+
+  Overrides the theme hook so that the text below an image does not shift when
+  the lazy placeholder is replaced. Raster images from the page bundle, assets/
+  or static/ get width/height and an .img-ratio wrapper that carries their ratio
+  and pixel width as --img-ratio and --img-width. assets/css/_custom.scss uses
+  both to size the placeholder only; the loaded image keeps its natural size.
+  Images that cannot be measured render exactly as in the theme.
+*/ -}}
+{{- $width := 0 -}}
+{{- $height := 0 -}}
+{{- with dict "Path" .Destination "Resources" .Page.Resources | partial "function/resource.html" -}}
+    {{- /* Same lookup as plugin/img.html, which serves this resource. */ -}}
+    {{- if in (slice "png" "jpeg" "gif" "webp") .MediaType.SubType -}}
+        {{- $width = .Width -}}
+        {{- $height = .Height -}}
+    {{- end -}}
+{{- else -}}
+    {{- $url := urls.Parse .Destination -}}
+    {{- if and (not $url.Host) (strings.HasPrefix $url.Path "/") -}}
+        {{- $file := printf "static%s" $url.Path -}}
+        {{- $extensions := slice ".png" ".jpg" ".jpeg" ".gif" ".webp" -}}
+        {{- if and (in $extensions (path.Ext $url.Path | lower)) (fileExists $file) -}}
+            {{- /* An unreadable file must not fail the build. */ -}}
+            {{- with try (imageConfig $file) -}}
+                {{- if not .Err -}}
+                    {{- $width = .Value.Width -}}
+                    {{- $height = .Value.Height -}}
+                {{- end -}}
+            {{- end -}}
+        {{- end -}}
+    {{- end -}}
+{{- end -}}
+{{- if and $width $height -}}
+    {{- $style := printf "--img-ratio:%d/%d;--img-width:%dpx" $width $height $width -}}
+    {{- if .Title -}}
+        <figure class="img-ratio" style="{{ $style | safeCSS }}">
+            {{- dict "Src" .Destination "Title" .Text "Caption" .Title "Linked" true "Resources" .Page.Resources "Width" $width "Height" $height | partial "plugin/img.html" -}}
+            <figcaption class="image-caption">
+                {{- .Title | safeHTML -}}
+            </figcaption>
+        </figure>
+    {{- else -}}
+        <span class="img-ratio" style="{{ $style | safeCSS }}">
+            {{- dict "Src" .Destination "Title" .Text "Resources" .Page.Resources "Width" $width "Height" $height | partial "plugin/img.html" -}}
+        </span>
+    {{- end -}}
+{{- else if .Title -}}
+    <figure>
+        {{- dict "Src" .Destination "Title" .Text "Caption" .Title "Linked" true "Resources" .Page.Resources | partial "plugin/img.html" -}}
+        <figcaption class="image-caption">
+            {{- .Title | safeHTML -}}
+        </figcaption>
+    </figure>
+{{- else -}}
+    {{- dict "Src" .Destination "Title" .Text "Resources" .Page.Resources | partial "plugin/img.html" -}}
+{{- end -}}

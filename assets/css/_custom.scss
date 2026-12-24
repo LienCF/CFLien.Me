@@ -7,3 +7,46 @@
 .featured-image img.cover-eager {
   width: 100%;
 }
+
+// The theme loads Font Awesome without blocking rendering, so icons are empty
+// zero-width boxes until it applies. Reserve the box Font Awesome 7 gives its
+// icons here, in the render-blocking stylesheet, to avoid a layout shift.
+// Revisit this rule when the Font Awesome major version changes.
+.fa, .fas, .far, .fab, .fa-solid, .fa-regular, .fa-brands, .fa-classic {
+  display: inline-block;
+  width: 1.25em;
+  line-height: 1;
+  text-align: center;
+}
+
+// The lazy placeholder is a square SVG whose own 1:1 ratio wins over the ratio
+// browsers derive from width/height, so force the real one while it is showing.
+// The lazysizes state classes limit this to the lazy image itself; other images
+// in the wrapper, such as an emoji in the caption, never get them.
+// layouts/_default/_markup/render-image.html sets --img-ratio and --img-width.
+.img-ratio img.lazyload,
+.img-ratio img.lazyloading {
+  aspect-ratio: var(--img-ratio);
+}
+
+// The theme's data-srcset lists the same file as the 2x candidate. Chrome picks
+// that candidate from 1.75x up (Windows scaling at 175%), so a loaded image is
+// half its pixel width there. The placeholder must match.
+// Between 1x and 1.75x browsers differ in which candidate they pick, so it is
+// left at full pixel width there. An image that ends up narrower than the column
+// is then smaller than its placeholder and still shifts once when it loads.
+@media (min-resolution: 1.75dppx) {
+  .img-ratio img.lazyload,
+  .img-ratio img.lazyloading {
+    width: calc(var(--img-width) / 2);
+  }
+}
+
+// lazysizes marks an image loaded on error too. Drop both hints then, so it is
+// sized as if it had no width/height: static/ images render as they did before,
+// page bundle images now follow the same rule, and a wrong prediction or a failed
+// load cannot leave a distorted or empty box.
+.img-ratio img.lazyloaded {
+  width: auto;
+  aspect-ratio: auto;
+}

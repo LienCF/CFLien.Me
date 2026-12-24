@@ -38,6 +38,53 @@ LUNR_LANGUAGE_HASHES = {
         "25df40afa6898ca07982f7f29039a6698984fc544eb94702a2f1174924fbb882"
     ),
 }
+ICON_SELECTORS = {
+    ".fa",
+    ".fas",
+    ".far",
+    ".fab",
+    ".fa-solid",
+    ".fa-regular",
+    ".fa-brands",
+    ".fa-classic",
+}
+ICON_BOX_DECLARATIONS = {
+    "display": "inline-block",
+    "width": "1.25em",
+    "line-height": "1",
+    "text-align": "center",
+}
+PLACEHOLDER_SELECTORS = {".img-ratio img.lazyload", ".img-ratio img.lazyloading"}
+# (enclosing at-rule, selectors, declarations); whitespace is only kept in selectors.
+IMAGE_RULES = (
+    ("", PLACEHOLDER_SELECTORS, {"aspect-ratio": "var(--img-ratio)"}),
+    (
+        "@media(min-resolution:1.75dppx)",
+        PLACEHOLDER_SELECTORS,
+        {"width": "calc(var(--img-width)/2)"},
+    ),
+    (
+        "",
+        {".img-ratio img.lazyloaded"},
+        {"width": "auto", "aspect-ratio": "auto"},
+    ),
+)
+RASTER_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+VOID_ELEMENTS = {
+    "area",
+    "base",
+    "br",
+    "col",
+    "embed",
+    "hr",
+    "img",
+    "input",
+    "link",
+    "meta",
+    "source",
+    "track",
+    "wbr",
+}
 
 
 def post_cover_urls() -> dict[str, str]:
@@ -142,6 +189,45 @@ class LinkCollector(HTMLParser):
         for name, value in attrs:
             if name == attribute_name and value:
                 self.links.append(value)
+
+
+class ContentImageCollector(HTMLParser):
+    """Collect lazy images inside #content with their closest .img-ratio style."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.open_elements: list[tuple[str, dict[str, str]]] = []
+        self.images: list[tuple[dict[str, str], str | None]] = []
+
+    def handle_starttag(
+        self, tag: str, attrs: list[tuple[str, str | None]]
+    ) -> None:
+        attributes = {name: value or "" for name, value in attrs}
+        if (
+            tag == "img"
+            and "lazyload" in attributes.get("class", "").split()
+            and any(
+                ancestor.get("id") == "content" for _, ancestor in self.open_elements
+            )
+        ):
+            ratio_style = next(
+                (
+                    ancestor.get("style", "")
+                    for _, ancestor in reversed(self.open_elements)
+                    if "img-ratio" in ancestor.get("class", "").split()
+                ),
+                None,
+            )
+            self.images.append((attributes, ratio_style))
+        if tag not in VOID_ELEMENTS:
+            self.open_elements.append((tag, attributes))
+
+    def handle_endtag(self, tag: str) -> None:
+        # Minified HTML may omit end tags, so close everything up to the match.
+        for index in range(len(self.open_elements) - 1, -1, -1):
+            if self.open_elements[index][0] == tag:
+                del self.open_elements[index:]
+                return
 
 
 def require(condition: bool, message: str) -> None:
@@ -337,6 +423,170 @@ def verify_internal_links(build_dir: Path) -> None:
         raise AssertionError(f"broken internal links:\n{details}")
 
 
+def css_declarations(block: str) -> dict[str, str]:
+    """Map property names to values without whitespace, which minifiers vary."""
+    declarations: dict[str, str] = {}
+    for declaration in block.split(";"):
+        name, separator, value = declaration.partition(":")
+        if separator:
+            declarations[name.strip()] = "".join(value.split())
+    return declarations
+
+
+def stylesheet_rules(build_dir: Path) -> list[tuple[str, set[str], dict[str, str]]]:
+    """Return (enclosing at-rules, selectors, declarations) of the site stylesheet.
+
+    The first item has no whitespace and is empty for unconditional rules.
+    """
+    stylesheet = build_dir / "css/style.min.css"
+    require(stylesheet.is_file(), "css/style.min.css was not generated")
+    # Drop comments and string contents so their braces cannot break the scan.
+    css_text = re.sub(
+        r"""/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""",
+        lambda match: "" if match.group().startswith("/*") else '""',
+        stylesheet.read_text(),
+        flags=re.DOTALL,
+    )
+    rules: list[tuple[str, set[str], dict[str, str]]] = []
+    open_blocks: list[str] = []
+    start = 0
+    for match in re.finditer(r"[{};]", css_text):
+        token = match.group()
+        text = css_text[start : match.start()]
+        if token == "{":
+            open_blocks.append(" ".join(text.split()))
+        elif token == "}" and open_blocks:
+            prelude = open_blocks.pop()
+            if not prelude.startswith("@"):
+                condition = "".join("".join(open_blocks).split())
+                selectors = {selector.strip() for selector in prelude.split(",")}
+                rules.append((condition, selectors, css_declarations(text)))
+        elif open_blocks and not open_blocks[-1].startswith("@"):
+            # A semicolon between the declarations of a style rule.
+            continue
+        start = match.end()
+    return rules
+
+
+def verify_icon_box_reservation(build_dir: Path) -> None:
+    require(
+        any(
+            not condition
+            and ICON_SELECTORS <= selectors
+            and ICON_BOX_DECLARATIONS.items() <= declarations.items()
+            for condition, selectors, declarations in stylesheet_rules(build_dir)
+        ),
+        "css/style.min.css does not reserve the Font Awesome icon box: no rule "
+        f"covers {', '.join(sorted(ICON_SELECTORS))} with "
+        + "; ".join(f"{name}:{value}" for name, value in ICON_BOX_DECLARATIONS.items()),
+    )
+
+
+def verify_image_placeholder_rules(build_dir: Path) -> None:
+    rules = stylesheet_rules(build_dir)
+    missing = [
+        f"{condition or 'top level'}: {', '.join(sorted(selectors))} {{"
+        + "; ".join(f"{name}:{value}" for name, value in declarations.items())
+        + "}"
+        for condition, selectors, declarations in IMAGE_RULES
+        if not any(
+            rule_condition == condition
+            and selectors <= rule_selectors
+            and declarations.items() <= rule_declarations.items()
+            for rule_condition, rule_selectors, rule_declarations in rules
+        )
+    ]
+    require(
+        not missing,
+        "css/style.min.css is missing image placeholder rules:\n" + "\n".join(missing),
+    )
+
+
+def raster_size(image_path: Path) -> tuple[int, int] | None:
+    """Read the pixel size of a PNG or WebP file, or None if it is neither."""
+    header = image_path.read_bytes()[:30]
+    if header.startswith(b"\x89PNG\r\n\x1a\n") and len(header) >= 24:
+        return struct.unpack(">II", header[16:24])
+    if len(header) < 25 or header[:4] != b"RIFF" or header[8:12] != b"WEBP":
+        return None
+    chunk = header[12:16]
+    if chunk == b"VP8L" and header[20] == 0x2F:
+        bits = int.from_bytes(header[21:25], "little")
+        return (bits & 0x3FFF) + 1, (bits >> 14 & 0x3FFF) + 1
+    if len(header) < 30:
+        return None
+    if chunk == b"VP8X":
+        return (
+            int.from_bytes(header[24:27], "little") + 1,
+            int.from_bytes(header[27:30], "little") + 1,
+        )
+    if chunk == b"VP8 " and header[23:26] == b"\x9d\x01\x2a":
+        width, height = struct.unpack("<HH", header[26:30])
+        return width & 0x3FFF, height & 0x3FFF
+    return None
+
+
+def content_image_problem(
+    attributes: dict[str, str], ratio_style: str | None, image_path: Path
+) -> str | None:
+    width = attributes.get("width", "")
+    height = attributes.get("height", "")
+    if not all(re.fullmatch(r"[1-9][0-9]*", value) for value in (width, height)):
+        return f"needs integer width and height, got {width!r} and {height!r}"
+    if ratio_style is None:
+        return "has no img-ratio wrapper"
+    style = css_declarations(ratio_style)
+    ratio = style.get("--img-ratio", "")
+    if ratio != f"{width}/{height}":
+        return f"has --img-ratio {ratio!r} instead of '{width}/{height}'"
+    placeholder_width = style.get("--img-width", "")
+    if placeholder_width != f"{width}px":
+        return f"has --img-width {placeholder_width!r} instead of '{width}px'"
+    if image_path.suffix.lower() in {".png", ".webp"}:
+        actual_size = raster_size(image_path)
+        if actual_size is None:
+            return "is not a readable PNG or WebP file"
+        if actual_size != (int(width), int(height)):
+            actual = "x".join(map(str, actual_size))
+            return f"declares {width}x{height} but the file is {actual}"
+    return None
+
+
+def verify_content_image_dimensions(build_dir: Path) -> None:
+    checked = 0
+    problems: set[str] = set()
+    for html_file in build_dir.rglob("*.html"):
+        collector = ContentImageCollector()
+        collector.feed(html_file.read_text(errors="ignore"))
+        for attributes, ratio_style in collector.images:
+            source = attributes.get("data-src", "")
+            if not source.startswith("/") or source.startswith("//"):
+                continue
+            image_path = output_path_for_url(build_dir, html_file, source)
+            if (
+                image_path is None
+                or image_path.suffix.lower() not in RASTER_EXTENSIONS
+                or not image_path.is_file()
+            ):
+                continue
+            checked += 1
+            problem = content_image_problem(attributes, ratio_style, image_path)
+            if problem is not None:
+                page = html_file.relative_to(build_dir).as_posix()
+                problems.add(f"{page}: {source} {problem}")
+
+    require(
+        not problems,
+        "content images without reserved space:\n" + "\n".join(sorted(problems)),
+    )
+    require(
+        checked > 0,
+        "no local content images were found to verify: either no post embeds a local "
+        "image any more, so this check can go, or the theme markup (#content, "
+        "img.lazyload, data-src) changed and ContentImageCollector must follow",
+    )
+
+
 def verify_generated_site() -> None:
     with tempfile.TemporaryDirectory(prefix="cflien-site-") as temporary_dir:
         build_dir = Path(temporary_dir)
@@ -491,6 +741,9 @@ def verify_generated_site() -> None:
             "Lunr index is missing the latest article",
         )
         verify_internal_links(build_dir)
+        verify_icon_box_reservation(build_dir)
+        verify_image_placeholder_rules(build_dir)
+        verify_content_image_dimensions(build_dir)
 
 
 def main() -> None:
